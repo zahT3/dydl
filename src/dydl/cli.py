@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-dydl — 抖音分享链接视频下载器（无水印 / 原画优先）
+dydl — Douyin share-link video downloader (no watermark / original quality preferred)
 
-用法:
-    dydl <抖音分享链接或分享文本或视频ID> [选项]
+Usage:
+    dydl <douyin share link or share text or video ID> [options]
 
-示例:
+Examples:
     dydl "https://v.douyin.com/qZtfMugyXRQ/"
-    dydl "把这个1.79 复制打开抖音，看看【栗学剪辑的作品】粗剪一下 https://v.douyin.com/qZtfMugyXRQ/ odA:/ 07/11"
+    dydl "copy this 1.79 ... https://v.douyin.com/qZtfMugyXRQ/ odA:/ 07/11"
     dydl 7685338828194882789 -o ~/Movies
     dydl "https://v.douyin.com/xxxx/" -q 1080 --json
     dydl --list
 
-退出码: 0 成功 / 1 解析失败 / 2 下载失败 / 3 参数错误
+Exit codes: 0 success / 1 parse failure / 2 download failure / 3 bad arguments
 """
 
 from __future__ import annotations
@@ -29,14 +29,20 @@ import time
 from pathlib import Path
 
 try:
+    from .i18n import help_text, set_lang, t
+except ImportError:  # when this file is executed directly as a script
+    from i18n import help_text, set_lang, t  # type: ignore[no-redef]
+
+try:
     import requests
 except ImportError:
-    sys.exit("缺少依赖: pip install requests")
+    set_lang(None)
+    sys.exit(t("missing_dep"))
 
 try:
     from . import __version__ as VERSION
-except ImportError:  # 直接以脚本方式执行本文件时
-    VERSION = "1.1.0"
+except ImportError:  # when this file is executed directly as a script
+    VERSION = "1.2.0"
 
 UA_MOBILE = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
@@ -63,7 +69,7 @@ URL_RES = [
 ID_RE = re.compile(r"(?<!\d)(7\d{18})(?!\d)")
 
 
-# ── 小工具 ────────────────────────────────────────────────────────────────
+# ── small helpers ─────────────────────────────────────────────────────────
 class C:
     R = "\033[0m"; B = "\033[1m"; DIM = "\033[2m"
     G = "\033[32m"; Y = "\033[33m"; RE = "\033[31m"; CY = "\033[36m"; M = "\033[35m"
@@ -100,19 +106,19 @@ def human_size(n) -> str:
 
 
 def sanitize(name: str, limit: int = 80) -> str:
-    """文件名净化：去掉控制字符/路径符/表情，压缩空白。"""
+    """Sanitize a file name: drop control chars/path separators/emoji, collapse whitespace."""
     if not name:
         return "douyin"
     name = re.sub(r"[\x00-\x1f\x7f]", "", name)
     name = re.sub(r"[/\\:*?\"<>|]", "_", name)
-    name = re.sub(r"[#＃]\S*", "", name)                       # 话题标签
+    name = re.sub(r"[#＃]\S*", "", name)                       # hashtags
     name = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF]", "", name)  # emoji
     name = re.sub(r"\s+", " ", name).strip(" ._-")
     return name[:limit] or "douyin"
 
 
 def find_target(text: str) -> tuple[str, str]:
-    """从任意分享文本中提取 (链接或ID, 类型)。返回 ('', '') 表示没找到。"""
+    """Extract (link or ID, kind) from arbitrary share text. Returns ('', '') when nothing is found."""
     for rx in URL_RES:
         m = rx.search(text)
         if m:
@@ -138,7 +144,7 @@ def make_session() -> requests.Session:
 
 
 def resolve_to_id(sess: requests.Session, target: str, kind: str) -> tuple[str, str]:
-    """把短链/长链/裸ID 归一到 (aweme_id, canonical_share_url)。"""
+    """Normalize a short link / long link / bare ID to (aweme_id, canonical_share_url)."""
     if kind == "id":
         return target, f"https://www.douyin.com/video/{target}"
 
@@ -146,7 +152,7 @@ def resolve_to_id(sess: requests.Session, target: str, kind: str) -> tuple[str, 
     if m:
         return m.group(1), target
 
-    # 短链：跟随 302
+    # short link: follow 302 redirects
     for ua in (UA_MOBILE, UA_DESKTOP):
         try:
             r = sess.get(target, headers={"User-Agent": ua}, allow_redirects=True, timeout=20)
@@ -159,9 +165,9 @@ def resolve_to_id(sess: requests.Session, target: str, kind: str) -> tuple[str, 
     return "", target
 
 
-# ── 解析源（多源自动降级）─────────────────────────────────────────────────
+# ── parsing sources (multi-source automatic fallback) ─────────────────────
 def walk_media(obj, out: list, depth: int = 0) -> None:
-    """递归抓取 JSON 里所有媒体直链（接口换皮时的兜底）。"""
+    """Recursively collect every media direct link in the JSON (fallback for API shape changes)."""
     if depth > 12:
         return
     if isinstance(obj, dict):
@@ -183,7 +189,7 @@ def pick(d, *keys, default=None):
 
 
 def qrank(quality: str, height: int, source: str = "") -> int:
-    """把画质标签折算成可比较的分值（接口字段常缺失/错位，靠多信号交叉）。"""
+    """Fold a quality label into a comparable score (API fields are often missing/misaligned, so cross-check signals)."""
     q = str(quality or "").lower()
     if "origin" in q or "原始" in q or "原画" in q:
         score = 4000
@@ -198,7 +204,7 @@ def qrank(quality: str, height: int, source: str = "") -> int:
     else:
         score = int(height or 0)
     if "backup" in source or "fallback" in source or "ury" in source:
-        score -= 5000       # 主档优先，兜底档永远排后面
+        score -= 5000       # prefer the main source; fallbacks always rank last
     return score
 
 
@@ -212,7 +218,7 @@ def cand(url, quality="", height=0, width=0, bitrate=0, size=0, codec="", source
         bitrate = int(float(s.replace("kbps", "").strip() or 0) * 1000) if "kbps" in s else int(float(s or 0))
     except (TypeError, ValueError):
         bitrate = 0
-    if not bitrate:  # 接口没给码率时从 CDN 直链的 br= 参数里捞（单位 kbps）
+    if not bitrate:  # API gave no bitrate: pull the br= param (kbps) from the CDN link
         mm = re.search(r"[?&]br=(\d+)", url)
         if mm:
             bitrate = int(mm.group(1)) * 1000
@@ -231,7 +237,7 @@ def cand(url, quality="", height=0, width=0, bitrate=0, size=0, codec="", source
 
 
 def parse_bugpk(data: dict) -> dict:
-    """api.bugpk.com 结构。"""
+    """api.bugpk.com response shape."""
     d = data.get("data") or {}
     title = pick(d, "title", "desc", default="")
     cands = []
@@ -259,7 +265,7 @@ def parse_bugpk(data: dict) -> dict:
 
 
 def parse_xingzhige(data: dict) -> dict:
-    """api.xingzhige.com 结构。"""
+    """api.xingzhige.com response shape."""
     d = data.get("data") or {}
     item = d.get("item") or {}
     cands = []
@@ -274,7 +280,7 @@ def parse_xingzhige(data: dict) -> dict:
         elif isinstance(v, dict) and v.get("url"):
             cands.append(cand(v["url"], v.get("quality"), v.get("height"), v.get("width"),
                               v.get("bitrate"), v.get("size"), v.get("codec"), f"xzg:{k}"))
-    if item.get("ury"):  # App 旧版直链接口，作末位兜底
+    if item.get("ury"):  # legacy App direct-link endpoint, last-resort fallback
         cands.append(cand(item["ury"], "540p", 540, 0, 0, 0, "", "xzg:ury"))
     stat = d.get("stat") or {}
     return {
@@ -295,7 +301,7 @@ def parse_xingzhige(data: dict) -> dict:
 
 
 def parse_generic(data: dict, source: str) -> dict:
-    """未知结构兜底：递归找直链 + 启发式找标题/作者。"""
+    """Fallback for unknown shapes: walk for direct links, heuristically find title/author."""
     urls: list = []
     walk_media(data, urls)
     d = data.get("data") if isinstance(data.get("data"), dict) else data
@@ -335,7 +341,7 @@ def api_parse(sess: requests.Session, share_url: str, only: list[str] | None, ve
             continue
         url = tpl.format(q=q)
         if verbose:
-            log(f"… 解析源 {name}", C.DIM)
+            log(t("parse_source", name=name), C.DIM)
         for attempt in range(2):
             try:
                 r = sess.get(url, timeout=30)
@@ -345,24 +351,24 @@ def api_parse(sess: requests.Session, share_url: str, only: list[str] | None, ve
                 if info.get("candidates"):
                     info["source"] = name
                     return info
-                # 结构变了就走兜底提取
+                # shape changed: use the fallback extractor
                 g = parse_generic(data, name)
                 if g["candidates"]:
                     g["source"] = name
                     if verbose:
-                        log(f"   {name} 结构变更，已用递归兜底提取 {len(g['candidates'])} 条直链", C.Y)
+                        log(t("structure_changed", name=name, n=len(g["candidates"])), C.Y)
                     return g
-                errors.append(f"{name}: 无可用直链 ({str(data)[:120]})")
+                errors.append(t("no_direct_links", name=name, data=str(data)[:120]))
                 break
             except Exception as e:  # noqa: BLE001
                 if attempt == 0:
                     time.sleep(1.2)
                     continue
-                errors.append(f"{name}: {type(e).__name__} {str(e)[:100]}")
-    raise RuntimeError("；".join(errors) or "没有可用的解析源")
+                errors.append(t("source_error", name=name, etype=type(e).__name__, err=str(e)[:100]))
+    raise RuntimeError(t("list_sep").join(errors) or t("no_parsers"))
 
 
-# ── 选流 / 下载 ──────────────────────────────────────────────────────────
+# ── stream selection / download ──────────────────────────────────────────
 def rank(cands: list[dict], prefer: str) -> list[dict]:
     seen, uniq = set(), []
     for c in cands:
@@ -381,18 +387,18 @@ def rank(cands: list[dict], prefer: str) -> list[dict]:
         return uniq
     want = int(re.sub(r"\D", "", prefer) or 1080)
 
-    def eff_h(c):  # 分辨率未知时按画质标签估：original 档按 1080 算
+    def eff_h(c):  # estimate height from the quality label when unknown: original counts as 1080
         return c["height"] or (1080 if c["rank"] >= 4000 else 0)
 
     ok = [c for c in uniq if 0 < eff_h(c) <= want]
-    if not ok:  # 没有一档达标：取最小的一档而不是最大的
+    if not ok:  # nothing fits the cap: take the smallest instead of the largest
         ok = sorted(uniq, key=key)[:1]
     ok.sort(key=key, reverse=True)
     return ok
 
 
 def download(sess: requests.Session, url: str, dest: Path, verbose: bool) -> int:
-    """流式下载到 .part 再改名，返回字节数。"""
+    """Stream to a .part file, then rename; return the byte count."""
     tmp = dest.with_suffix(dest.suffix + ".part")
     headers = {"User-Agent": UA_MOBILE, "Referer": REFERER, "Accept": "*/*"}
     with sess.get(url, headers=headers, stream=True, timeout=(15, 120), allow_redirects=True) as r:
@@ -424,7 +430,7 @@ def download(sess: requests.Session, url: str, dest: Path, verbose: bool) -> int
 
 
 def ffprobe_ok(path: Path) -> tuple[bool, dict]:
-    """用 ffprobe 校验是有效媒体文件；没有 ffprobe 就按大小粗判。"""
+    """Validate the media file with ffprobe; without ffprobe, fall back to a size check."""
     if not shutil.which("ffprobe"):
         return path.stat().st_size > 50_000, {}
     try:
@@ -449,7 +455,7 @@ def ffprobe_ok(path: Path) -> tuple[bool, dict]:
         return path.stat().st_size > 50_000, {}
 
 
-# ── 索引（去重 / --list）──────────────────────────────────────────────────
+# ── index (dedupe / --list) ──────────────────────────────────────────────
 def load_index(out_dir: Path) -> dict:
     p = out_dir / INDEX_NAME
     if p.exists():
@@ -468,7 +474,7 @@ def save_index(out_dir: Path, idx: dict) -> None:
         pass
 
 
-# ── 主流程 ───────────────────────────────────────────────────────────────
+# ── main flow ────────────────────────────────────────────────────────────
 def build_name(info: dict, item_id: str, override: str | None) -> str:
     if override:
         return sanitize(override, 120)
@@ -478,41 +484,63 @@ def build_name(info: dict, item_id: str, override: str | None) -> str:
     return sanitize("_".join(parts), 120)
 
 
+def _lang_from_argv(argv: list[str]) -> str | None:
+    """Pre-scan --lang so --help is localized before argparse actually runs."""
+    value = None
+    for i, item in enumerate(argv):
+        if item == "--lang" and i + 1 < len(argv):
+            value = argv[i + 1]
+        elif item.startswith("--lang="):
+            value = item.split("=", 1)[1]
+    return value
+
+
 def main() -> int:
+    # Localize --help/--version even though argparse exits before parsing finishes.
+    set_lang(_lang_from_argv(sys.argv[1:]))
+
     ap = argparse.ArgumentParser(
-        prog="dydl", description="抖音分享链接视频下载器（无水印 / 原画优先）",
+        prog="dydl", description=help_text("app_description"),
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="示例:\n  dydl 'https://v.douyin.com/qZtfMugyXRQ/'\n  dydl '分享文本... https://v.douyin.com/xxx/' -o ~/Movies\n  dydl 7685338828194882789 --json\n  dydl --list",
+        epilog=help_text("epilog"),
+        add_help=False,
     )
-    ap.add_argument("target", nargs="?", default="", help="分享链接 / 分享文本 / 视频ID")
-    ap.add_argument("-o", "--out", default=str(DEFAULT_OUT), help=f"输出目录（默认 {DEFAULT_OUT}）")
-    ap.add_argument("-n", "--name", help="自定义文件名（不含扩展名）")
-    ap.add_argument("-q", "--quality", default="best",
-                    help="画质上限: best|1080|720|540（默认 best）")
-    ap.add_argument("--api", help="只用指定解析源，逗号分隔: bugpk,xingzhige")
-    ap.add_argument("--json", action="store_true", help="输出元数据 JSON 到 stdout")
-    ap.add_argument("--dry-run", action="store_true", help="只解析，打印选中直链，不下载")
-    ap.add_argument("--cover", action="store_true", help="额外下载封面图")
-    ap.add_argument("--music", action="store_true", help="额外下载原声 MP3")
-    ap.add_argument("--overwrite", action="store_true", help="同名文件已存在时重新下载")
-    ap.add_argument("--no-index", action="store_true", help="不写下载索引")
-    ap.add_argument("--list", action="store_true", help="列出本目录索引里的已下载记录")
-    ap.add_argument("--retries", type=int, default=3, help="下载失败重试次数（默认 3）")
-    ap.add_argument("-v", "--verbose", action="store_true", help="显示解析细节")
-    ap.add_argument("-V", "--version", action="version", version=f"dydl {VERSION}")
+    ap.add_argument("-h", "--help", action="help", default=argparse.SUPPRESS,
+                    help=help_text("help_help"))
+    ap.add_argument("target", nargs="?", default="", help=help_text("help_target"))
+    ap.add_argument("-o", "--out", default=str(DEFAULT_OUT), help=help_text("help_out", default=DEFAULT_OUT))
+    ap.add_argument("-n", "--name", help=help_text("help_name"))
+    ap.add_argument("-q", "--quality", default="best", help=help_text("help_quality"))
+    ap.add_argument("--api", help=help_text("help_api"))
+    ap.add_argument("--json", action="store_true", help=help_text("help_json"))
+    ap.add_argument("--dry-run", action="store_true", help=help_text("help_dry_run"))
+    ap.add_argument("--cover", action="store_true", help=help_text("help_cover"))
+    ap.add_argument("--music", action="store_true", help=help_text("help_music"))
+    ap.add_argument("--overwrite", action="store_true", help=help_text("help_overwrite"))
+    ap.add_argument("--no-index", action="store_true", help=help_text("help_no_index"))
+    ap.add_argument("--list", action="store_true", help=help_text("help_list"))
+    ap.add_argument("--retries", type=int, default=3, help=help_text("help_retries"))
+    ap.add_argument("-v", "--verbose", action="store_true", help=help_text("help_verbose"))
+    ap.add_argument("--lang", choices=("auto", "en", "zh"), default="auto", help=help_text("help_lang"))
+    ap.add_argument("-V", "--version", action="version", version=f"dydl {VERSION}",
+                    help=help_text("help_version"))
     args = ap.parse_args()
+
+    # Resolve the final language before any output that depends on it.
+    set_lang(args.lang)
 
     out_dir = Path(os.path.expanduser(args.out)).resolve()
 
     if args.list:
         idx = load_index(out_dir)
         if not idx:
-            log(f"{out_dir} 里没有下载记录", C.Y)
+            log(t("index_empty", dir=out_dir), C.Y)
             return 0
         rows = sorted(idx.items(), key=lambda kv: kv[1].get("ts", 0), reverse=True)
-        log(f"{C.B}已下载 {len(rows)} 条  ({out_dir}){C.R}")
+        log(t("index_list_header", n=len(rows), dir=out_dir), C.B)
         for iid, rec in rows:
-            log(f"  {C.CY}{iid}{C.R}  {rec.get('author','')} | {rec.get('title','')[:40]}  →  {rec.get('file','')}")
+            log(t("index_row", iid=f"{C.CY}{iid}{C.R}", author=rec.get("author", ""),
+                  title=rec.get("title", "")[:40], file=rec.get("file", "")))
         return 0
 
     if not args.target:
@@ -522,36 +550,37 @@ def main() -> int:
     sess = make_session()
     raw, kind = find_target(args.target)
     if not raw:
-        die("没从输入里找到抖音链接或视频ID", 3)
+        die(t("no_target_input"), 3)
     if args.verbose:
-        log(f"目标: {raw}  ({kind})", C.DIM)
+        log(t("target", raw=raw, kind=kind), C.DIM)
 
     item_id, share_url = resolve_to_id(sess, norm_url(raw), kind)
     if not item_id:
         item_id = ID_RE.search(share_url or "") and ID_RE.search(share_url).group(1) or ""
     if item_id:
-        log(f"📌 aweme_id: {C.CY}{item_id}{C.R}")
+        log(t("aweme_id", id=f"{C.CY}{item_id}{C.R}"))
     else:
-        log("⚠ 没解析出 aweme_id，继续尝试", C.Y)
+        log(t("aweme_id_missing"), C.Y)
 
     only = [x.strip() for x in args.api.split(",")] if args.api else None
     try:
         info = api_parse(sess, share_url, only, args.verbose)
     except Exception as e:  # noqa: BLE001
-        die(f"解析失败：{e}", 1)
+        die(t("parse_failed", err=e), 1)
 
     if not info.get("item_id") and item_id:
         info["item_id"] = item_id
     item_id = info.get("item_id") or item_id
     info["aweme_id"] = item_id
 
-    log(f"📝 {C.B}{info.get('author') or '-'}{C.R}  {info.get('title') or info.get('desc') or '-'}")
+    log(t("info_header", author=f"{C.B}{info.get('author') or '-'}{C.R}",
+          title=info.get("title") or info.get("desc") or "-"))
     if info.get("duration"):
-        log(f"⏱  {float(info['duration']):.2f}s   源: {info.get('source')}", C.DIM)
+        log(t("info_duration", duration=float(info["duration"]), source=info.get("source")), C.DIM)
 
     images = info.get("images") or []
     if not info.get("candidates") and images:
-        log("🖼 这是图文作品，开始下载图片", C.Y)
+        log(t("image_post"), C.Y)
         name = build_name(info, item_id, args.name)
         d = out_dir / name
         d.mkdir(parents=True, exist_ok=True)
@@ -567,19 +596,19 @@ def main() -> int:
                 download(sess, u, dst, args.verbose)
                 files.append(str(dst))
             except Exception as e:  # noqa: BLE001
-                log(f"  图片 {i} 失败: {e}", C.RE)
-        log(f"✅ 图文下载完成: {C.G}{d}{C.R} ({len(files)} 张)")
+                log(t("image_failed", i=i, err=e), C.RE)
+        log(t("images_done", dir=f"{C.G}{d}{C.R}", n=len(files)))
         return 0 if files else 2
 
     if not info.get("candidates"):
-        die("没拿到任何视频直链（可能视频已删除/私密/仅App可见）", 2)
+        die(t("no_video_link"), 2)
 
     cands = rank(info["candidates"], args.quality)
     if args.dry_run:
-        log(f"{C.B}候选直链 {len(cands)} 条:{C.R}")
+        log(t("dry_run_header", n=len(cands)), C.B)
         for c in cands:
-            log(f"  h={c['height'] or '?'} q={c['quality'] or '?'} br={c['bitrate'] or '?'} "
-                f"[{c['source']}] {c['url'][:110]}…")
+            log(t("dry_run_row", height=c["height"] or "?", quality=c["quality"] or "?",
+                  bitrate=c["bitrate"] or "?", source=c["source"], url=c["url"][:110]))
         print(json.dumps({**{k: info.get(k) for k in
                              ("aweme_id", "author", "title", "duration", "source", "statistics")},
                           "candidates": [{k: v for k, v in c.items() if k != "url"} | {"url_head": c["url"][:120]}
@@ -593,7 +622,7 @@ def main() -> int:
     if not args.overwrite and item_id and item_id in idx:
         old = out_dir / idx[item_id].get("file", "")
         if old.exists():
-            log(f"✓ 已下载过，跳过（--overwrite 可重下）: {C.G}{old}{C.R}")
+            log(t("already_downloaded", file=f"{C.G}{old}{C.R}"))
             if args.json:
                 print(json.dumps({**info, "file": str(old), "cached": True}, ensure_ascii=False, indent=1, default=str))
             return 0
@@ -604,7 +633,7 @@ def main() -> int:
     for attempt in range(max(1, args.retries)):
         pool = cands if attempt == 0 else rank(info["candidates"], args.quality)
         if attempt > 0:
-            log("↻ 重新解析直链后重试…", C.Y)
+            log(t("retry_reparse"), C.Y)
             try:
                 info2 = api_parse(sess, share_url, only, False)
                 info.update({k: v for k, v in info2.items() if k != "raw"})
@@ -614,34 +643,35 @@ def main() -> int:
         for c in pool:
             dest = out_dir / f"{name}.mp4"
             try:
-                log(f"⬇ 下载 {c['height'] or '?'}p [{c['source']}] {human_size(c['size']) if c['size'] else ''}".rstrip(), C.CY)
+                log(t("downloading", height=c["height"] or "?", source=c["source"],
+                      size=human_size(c["size"]) if c["size"] else "").rstrip(), C.CY)
                 n = download(sess, c["url"], dest, args.verbose)
                 ok, meta = ffprobe_ok(dest)
                 if not ok:
-                    last_err = f"校验失败({human_size(n)})"
+                    last_err = t("verify_failed", size=human_size(n))
                     dest.unlink(missing_ok=True)
-                    log(f"  ✗ {last_err}，换下一条候选", C.Y)
+                    log(t("try_next_candidate", err=last_err), C.Y)
                     continue
                 final = dest
                 break
             except Exception as e:  # noqa: BLE001
                 last_err = f"{type(e).__name__}: {str(e)[:120]}"
-                log(f"  ✗ {last_err}", C.Y)
+                log(t("candidate_error", err=last_err), C.Y)
                 (out_dir / f"{name}.mp4.part").unlink(missing_ok=True)
         if final:
             break
         time.sleep(1.5)
 
     if not final:
-        die(f"下载失败：{last_err or '所有候选直链均不可用'}", 2)
+        die(t("download_failed", err=last_err or t("all_candidates_unavailable")), 2)
 
     if args.cover and info.get("cover"):
         try:
             cpath = out_dir / f"{name}.cover.jpg"
             download(sess, info["cover"], cpath, False)
-            log(f"🖼 封面: {cpath.name}", C.DIM)
+            log(t("cover_saved", name=cpath.name), C.DIM)
         except Exception as e:  # noqa: BLE001
-            log(f"封面下载失败: {e}", C.Y)
+            log(t("cover_failed", err=e), C.Y)
 
     if args.music:
         mu = (info.get("music") or {}).get("url") if isinstance(info.get("music"), dict) else ""
@@ -649,9 +679,9 @@ def main() -> int:
             try:
                 mpath = out_dir / f"{name}.mp3"
                 download(sess, norm_url(mu), mpath, False)
-                log(f"🎵 原声: {mpath.name}", C.DIM)
+                log(t("music_saved", name=mpath.name), C.DIM)
             except Exception as e:  # noqa: BLE001
-                log(f"原声下载失败: {e}", C.Y)
+                log(t("music_failed", err=e), C.Y)
 
     if not args.no_index:
         idx[item_id or name] = {
@@ -661,10 +691,10 @@ def main() -> int:
         }
         save_index(out_dir, idx)
 
-    log(f"{C.G}✅ 完成{C.R}  {final}")
-    log(f"   {meta.get('width')}x{meta.get('height')} @ {meta.get('fps')}fps  "
-        f"{meta.get('codec')}  {float(meta.get('duration') or 0):.2f}s  "
-        f"{human_size(meta.get('size') or final.stat().st_size)}", C.DIM)
+    log(t("done", file=final), C.G)
+    log(t("media_info", width=meta.get("width"), height=meta.get("height"), fps=meta.get("fps"),
+          codec=meta.get("codec"), duration=float(meta.get("duration") or 0),
+          size=human_size(meta.get("size") or final.stat().st_size)), C.DIM)
 
     if args.json:
         print(json.dumps({**info, "file": str(final), "media": meta, "cached": False},
@@ -678,5 +708,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        log("中断", C.Y)
+        log(t("interrupted"), C.Y)
         sys.exit(130)

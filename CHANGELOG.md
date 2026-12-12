@@ -1,16 +1,42 @@
 # Changelog
 
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.2.0] - 2026-12-12
+
+### Added
+- CLI localization: `--lang auto|en|zh`, backed by `src/dydl/i18n.py`. `auto` follows
+  `DYDK_LANG` → `LC_ALL` → `LANG`; a `zh*` locale selects Chinese, everything else English.
+- English-primary documentation plus a complete Chinese mirror (`README.zh-CN.md`),
+  with a language switcher on both.
+- Community files: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue forms,
+  pull-request template, Dependabot config, and `docs/ARCHITECTURE.md`.
+- Bilingual agent skill: `skill/SKILL.md` (English) and `skill/SKILL.zh-CN.md` (Chinese).
+- `make skill-install` and `make docs-check` targets.
+
+### Changed
+- Code comments, docstrings and commit messages are English.
+- Default terminal language is English unless the locale is Chinese.
+
 ## [1.1.0] - 2026-12-11
 
-- 工程化：拆成可安装的 Python 包（`src` 布局 + `dydl` 入口命令），支持 `pipx` / `uv tool` / `pip` 安装。
-- 新增 agent skill（`skill/SKILL.md`），Claude Code / Codex CLI / Gemini CLI / Cursor 通用。
-- 新增单元测试（解析、排序、文件名净化、接口结构兼容）与 GitHub Actions CI。
-- 新增 `CHANGELOG.md`、`LICENSE`（MIT）、`Makefile`。
+### Added
+- Installable Python package (`src` layout, `dydl` console entry point) — installable with
+  `pipx`, `uv tool`, or `pip`.
+- Agent skill (`skill/SKILL.md`) for Claude Code / Codex CLI / Gemini CLI / Cursor.
+- 24 offline unit tests and a GitHub Actions CI matrix.
 
 ## [1.0.0] - 2026-12-11
 
-- 首个可用版本：分享文本/短链/长链/裸 `aweme_id` 输入。
-- 双解析源自动降级（bugpk → xingzhige）+ JSON 递归直链兜底。
-- 候选直链综合排序（画质标签 → 分辨率 → 码率 → 体积），`original` 优先、兜底档降权。
-- 流式下载到 `.part`、`Referer` 伪装、`ffprobe` 校验、失败换候选并重新解析。
-- 画质上限 `-q`、`--dry-run`、`--json`、`--cover`、`--music`、去重索引、`--list`。
+### Added
+- Input from share text, short links, long links, or a bare `aweme_id`.
+- Two-stage resolver fallback (`bugpk` → `xingzhige`) plus a recursive JSON URL harvester.
+- Stream ranking by quality label, resolution, CDN `br=` bitrate and size; `original`
+  streams first, `backup/fallback/ury` streams de-prioritised.
+- Streaming download to `.part`, `Referer` spoofing, `ffprobe` validation, candidate fallback
+  and URL re-resolution.
+- `-q` quality cap, `--dry-run`, `--json`, `--cover`, `--music`, download index, `--list`.

@@ -1,4 +1,4 @@
-"""dydl — 抖音分享链接视频下载器（无水印 / 原画优先）。"""
+"""dydl — Douyin share-link video downloader (no watermark / original quality preferred)."""
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = ["__version__"]

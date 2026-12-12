@@ -208,3 +208,68 @@ class TestParsers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestI18n(unittest.TestCase):
+    """Language catalogue and ARG resolution."""
+
+    def setUp(self):
+        import os
+        self._env = {k: os.environ.get(k) for k in ("DYDK_LANG", "LC_ALL", "LANG")}
+        for k in self._env:
+            os.environ.pop(k, None)
+        from dydl import i18n
+        self.i18n = i18n
+        i18n.set_lang("en")
+
+    def tearDown(self):
+        import os
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.i18n.set_lang("en")
+
+    def test_every_message_has_both_languages(self):
+        for key, entry in self.i18n.MESSAGES.items():
+            self.assertIn("en", entry, key)
+            self.assertIn("zh", entry, key)
+            self.assertTrue(entry["en"], key)
+            self.assertTrue(entry["zh"], key)
+
+    def test_placeholders_match_across_languages(self):
+        import string
+        fmt = string.Formatter()
+        for key, entry in self.i18n.MESSAGES.items():
+            names = {
+                lang: {f for _, f, _, _ in fmt.parse(text) if f}
+                for lang, text in entry.items()
+            }
+            self.assertEqual(names["en"], names["zh"], f"placeholder mismatch in {key}")
+
+    def test_explicit_language_selection(self):
+        self.assertEqual(self.i18n.set_lang("en"), "en")
+        self.assertEqual(self.i18n.lang(), "en")
+        self.assertEqual(self.i18n.t("no_target_input"), "No Douyin link or video ID found in the input")
+        self.assertEqual(self.i18n.set_lang("zh"), "zh")
+        self.assertIn("抖音链接", self.i18n.t("no_target_input"))
+
+    def test_auto_detection_from_env(self):
+        import os
+        os.environ["LANG"] = "zh_CN.UTF-8"
+        self.assertEqual(self.i18n.set_lang("auto"), "zh")
+        os.environ["LANG"] = "en_US.UTF-8"
+        self.assertEqual(self.i18n.set_lang("auto"), "en")
+        os.environ["DYDK_LANG"] = "zh"
+        self.assertEqual(self.i18n.set_lang("auto"), "zh")
+        os.environ["DYDK_LANG"] = "en"
+        self.assertEqual(self.i18n.set_lang("auto"), "en")
+
+    def test_missing_key_does_not_raise(self):
+        self.assertEqual(self.i18n.t("nope_not_a_key"), "nope_not_a_key")
+
+    def test_formatting(self):
+        self.i18n.set_lang("en")
+        self.assertIn("bugpk", self.i18n.t("parse_source", name="bugpk"))
+        self.assertTrue(self.i18n.help_text("help_out"))

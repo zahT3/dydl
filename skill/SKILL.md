@@ -1,125 +1,131 @@
 ---
 name: douyin-dl
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   requires:
     bins: ["dydl"]
 description: >-
-  抖音分享链接下载：给抖音链接 / 分享文本 / 19 位 aweme_id，下载无水印原画 MP4，也支持图文、封面、原声。
-  触发词：抖音链接、v.douyin.com、复制打开抖音、【某某的作品】、下载抖音视频、去水印、存素材、
-  抖音视频下载、douyin download、douyin video、dydl。
-  内含多源解析降级（bugpk → xingzhige → JSON 递归直链兜底）、画质选择、ffprobe 校验、去重索引。
-  用户给出抖音视频并要"保存/下载/取素材/离线看"时直接用，不要改用 yt-dlp（Web 详情接口要 a_bogus 签名，
-  yt-dlp 会报 Fresh cookies are needed）。
+  Download Douyin (抖音) videos from a share link: watermark-free original MP4, plus image posts,
+  cover and original audio. Triggers: 抖音链接、v.douyin.com、复制打开抖音、【某某的作品】、
+  下载抖音视频、去水印、存素材、douyin download、douyin video、dydl. Handles multi-resolver
+  fallback (bugpk → xingzhige → recursive JSON harvest), quality caps, ffprobe validation and a
+  dedupe index. Use it whenever the user posts a Douyin link and wants the video saved; do not
+  switch to yt-dlp (Douyin's web detail API needs an a_bogus signature and yt-dlp fails with
+  "Fresh cookies are needed") and do not open the video page in a browser.
 ---
 
-# 抖音下载 (dydl)
+# Douyin downloader (dydl)
 
-一个命令把抖音分享链接变成无水印 MP4。**用户贴了抖音分享文本，就直接跑，不要先问要下哪条。**
+One command turns a Douyin share link into a watermark-free MP4. **When the user pastes a share
+blob, run it — do not ask which video they mean.**
 
-## 30 秒上手
+## 30-second start
 
 ```bash
-# 最常用：整段分享文本粘进去，链接自己抠
+# Most common: paste the whole share blob, the URL is extracted for you
 dydl "把这个1.79 复制打开抖音，看看【栗学剪辑的作品】粗剪一下 https://v.douyin.com/qZtfMugyXRQ/ odA:/ 07/11"
 
-# 短链 / 长链 / 裸 ID 都行
+# Short link / long link / bare id all work
 dydl "https://v.douyin.com/qZtfMugyXRQ/"
 dydl "https://www.douyin.com/video/7685338828194882789"
 dydl 7685338828194882789
 ```
 
-stdout 只输出**最终文件的绝对路径**，stderr 是给人看的进度。所以：
+stdout is **only** the final absolute path; stderr carries progress. So:
 
 ```bash
-out="$(dydl "$LINK")" && echo "落盘: $out" && open -R "$out"
+out="$(dydl "$LINK")" && echo "saved: $out" && open -R "$out"
 ```
 
-命令不存在时安装：
+Install if the command is missing:
 
 ```bash
-pipx install git+https://github.com/zahT3/dydl    # 或
+pipx install git+https://github.com/zahT3/dydl    # or
 uv tool install git+https://github.com/zahT3/dydl
 ```
 
-## 参数
+## Options
 
-| 参数 | 说明 |
+| Option | Meaning |
 |---|---|
-| `-o, --out DIR` | 输出目录，默认 `./downloads` |
-| `-n, --name NAME` | 自定义文件名（不含扩展名） |
-| `-q, --quality` | 画质上限：`best`（默认）/ `1080` / `720` / `540` |
-| `--json` | 元数据以 JSON 打到 stdout（要作者/标题/点赞/时长/直链时用） |
-| `--dry-run` | 只解析，列出候选直链，不下载 |
-| `--cover` / `--music` | 额外下封面 / 原声 MP3 |
-| `--overwrite` | 已下载过也重下 |
-| `--list` | 列出索引里的历史下载（配合 `-o`） |
-| `--api bugpk,xingzhige` | 锁定解析源 |
-| `--retries N` | 下载重试次数，默认 3 |
-| `-v` | 解析细节 |
+| `-o, --out DIR` | Output directory (default `./downloads`) |
+| `-n, --name NAME` | Custom filename without extension |
+| `-q, --quality` | Quality cap: `best` (default) / `1080` / `720` / `540` |
+| `--json` | Metadata JSON on stdout (author, title, likes, duration, streams) |
+| `--dry-run` | Resolve only, list candidate streams, download nothing |
+| `--cover` / `--music` | Also download cover image / original audio MP3 |
+| `--overwrite` | Re-download even if the index already has it |
+| `--list` | List previous downloads (combine with `-o`) |
+| `--api bugpk,xingzhige` | Pin the resolver(s) |
+| `--lang auto\|en\|zh` | Output language (default `auto`, follows the locale) |
+| `--retries N` | Download retries (default 3) |
+| `-v` | Verbose resolution details |
 
-退出码：`0` 成功 · `1` 解析失败 · `2` 下载失败 · `3` 参数错误。**拿退出码分流，别只看输出。**
+Exit codes: `0` success · `1` resolve failure · `2` download failure · `3` bad arguments.
+**Branch on the exit code, do not parse the text.**
 
-## 场景决策
+## Decision table
 
-| 用户要什么 | 命令 |
+| User wants | Command |
 |---|---|
-| 下载这个视频 | `dydl "$LINK"` |
-| 只要某清晰度、别太大 | `dydl "$LINK" -q 720` |
-| 批量下载素材到固定目录 | `dydl "$LINK" -o ~/Movies/素材` |
-| 只要封面 / 原声 BGM | `dydl "$LINK" --cover --music -q 540` |
-| 要视频信息（作者、标题、点赞、时长）不下文件 | `dydl "$LINK" --json` 或 `--dry-run` |
-| 查以前下过没有 | `dydl --list -o ~/Movies/素材` |
-| 同一条重下（链接换了/文件坏了） | 加 `--overwrite` |
+| Download this video | `dydl "$LINK"` |
+| Smaller file / specific quality | `dydl "$LINK" -q 720` |
+| Batch into a fixed folder | `dydl "$LINK" -o ~/Movies/clips` |
+| Only cover / only the audio | `dydl "$LINK" --cover --music -q 540` |
+| Metadata, no file | `dydl "$LINK" --json` or `--dry-run` |
+| Check what was downloaded before | `dydl --list -o ~/Movies/clips` |
+| Re-download (rotated URL, broken file) | add `--overwrite` |
 
-批量循环：
+Batch loop:
 
 ```bash
 for u in "https://v.douyin.com/aaa/" "https://v.douyin.com/bbb/"; do
-  dydl "$u" -o ~/Movies/素材 || echo "FAILED: $u" >&2
+  dydl "$u" -o ~/Movies/clips || echo "FAILED: $u" >&2
 done
 ```
 
-## 内部怎么走（排障用）
+## How it works (for debugging)
 
 ```
-分享文本 → 抠链接 → 跟随 302 拿 aweme_id
-        → 解析源 bugpk → xingzhige → （都挂就递归扫 JSON 里所有 douyinvod/*.mp4）
-        → 候选排序：画质标签 → 分辨率 → 码率（CDN 的 br= 参数）→ 体积
-        → 带 Referer 流式下载到 .part → ffprobe 校验 → 改名落盘 → 写索引
+share text → extract URL → follow 302 for aweme_id
+           → resolvers bugpk → xingzhige → (fallback: recursive scan for douyinvod/*.mp4)
+           → rank: quality label → resolution → CDN br= bitrate → size
+           → stream with Referer to .part → ffprobe validate → rename → index
 ```
 
-关键实现约束，改代码别踩：
+Constraints that matter if you touch the code:
 
-- 第三方接口的 `bit_rate` 字段经常塞的是 **size**（字节），不可信；排序靠 `quality` 标签 +
-  URL 里的 `br=`（kbps）交叉判断，`original` 档最高优先，`backup/fallback/ury` 档降权 5000。
-- CDN 直链带时间戳签名，约 **1–2 小时过期**。下载失败先重解析再重试，别直接报错。
-- HTTP 200 不等于有效文件（风控页也是 200），必须 `ffprobe` 验：有时长 > 0 且有 video 流才算成功。
-- 下载必须带 `Referer: https://www.douyin.com/` + 移动端 UA，否则 CDN 403。
-- 文件名规则 `作者_标题_aweme_id.mp4`，去话题标签/emoji/路径符，截断 120 字。
+- Resolver `bit_rate` is sometimes the file **size** in bytes (observed); rank with the `quality`
+  label plus the CDN `br=` parameter (kbps). `original` wins; `backup/fallback/ury` lose 5000.
+- CDN play URLs are signed and expire in **1–2 hours**. A failed download must re-resolve, not
+  just report an error.
+- HTTP 200 does not mean a valid file (captcha pages are 200). `ffprobe` must show a video stream
+  with duration > 0.
+- Downloads need `Referer: https://www.douyin.com/` and a mobile UA, otherwise the CDN returns 403.
+- Filenames are `author_title_aweme_id.mp4`, sanitised, capped at 120 chars.
 
-## 失败怎么处理
+## When it fails
 
-| 现象 | 原因 | 动作 |
+| Symptom | Cause | Action |
 |---|---|---|
-| 退出码 1，`解析失败：bugpk…；xingzhige…` | 两家公益接口都挂了 / 限频 | 等几分钟重跑；或 `--api xingzhige` 换源 |
-| 退出码 2，`校验失败` 后全是候选失败 | 视频已删除/私密/仅 App 可见 | 告知用户该作品拿不到，别反复重试 |
-| `424 Client Error` / `403` | CDN 签名过期或风控 | 工具会自动重解析重试；仍失败就等会儿 |
-| 下到 0 字节或 HTML | 风控页伪装成 200 | 已内置校验，会换候选；若全挂重跑 |
-| 只想要图文 | 作品是图文 | 工具自动按序号下图片到一个目录 |
+| exit 1, `resolve failure: bugpk…; xingzhige…` | both free resolvers down / rate-limited | retry later; `--api xingzhige` to switch |
+| exit 2, every candidate rejected | work deleted, private, or app-only | tell the user it is unavailable; stop retrying |
+| `424` / `403` on one candidate | expired signature / edge block | handled: next candidate, then re-resolve |
+| 0-byte or HTML file | captcha page with status 200 | handled by validation; re-run if all fail |
+| image post | no video stream, images present | images are downloaded into a folder automatically |
 
-## 边界
+## Boundaries
 
-- 私密/好友可见/已删除作品：解析源拿不到直链，退出码 1。这不是 bug。
-- 直播、直播回放：不适用（走 live 接口）。
-- 抖音 Web 页面自己抓（yt-dlp、Playwright）在本机会撞滑块验证 + `_ROUTER_DATA` 空壳，
-  已验证不可行，别再走那条路浪费时间。
-- 只在用户自己的素材场景用；下载结果是公开作品的原画流。
+- Private / friends-only / deleted works expose no play URL: exit code `1`. Not a bug.
+- Live streams and replays are out of scope.
+- Scraping the Douyin web page (yt-dlp, Playwright) is verified not to work on these machines:
+  slider captcha plus an empty `_ROUTER_DATA` shell. Do not spend time on that path.
+- Use it for the user's own material; downloads are public works' original streams.
 
-## 验证记录
+## Verified
 
 ```text
 2026-12-11  v.douyin.com/qZtfMugyXRQ  → 1620×1080 30fps h264 14.03s 1.78MB ✅
-2026-12-11  v.douyin.com/aAQgycBvBp0  → 主档 424，自动降 576p 94.02s 4.97MB ✅
-2026-12-11  dydl --list / --dry-run / -q 720/540 / 坏输入退出码 3 ✅
+2026-12-11  v.douyin.com/aAQgycBvBp0  → main stream 424, auto-fallback 576p 94.02s 4.97MB ✅
+2026-12-11  --list / --dry-run / -q 720,540 / bad input exit 3 ✅
 ```

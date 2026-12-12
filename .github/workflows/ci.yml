@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-latest(26.04) 没有 3.9 的预编译包，3.9 固定跑 22.04
+          # ubuntu-latest (26.04) has no prebuilt Python 3.9; pin 3.9 to 22.04
           - { python-version: "3.9",  os: ubuntu-22.04 }
           - { python-version: "3.10", os: ubuntu-latest }
           - { python-version: "3.11", os: ubuntu-latest }
@@ -27,8 +27,30 @@ jobs:
         run: pip install -e .
       - name: Unit tests
         run: python -m unittest discover -s tests -v
-      - name: Smoke test CLI
+      - name: Docs parity (README.md / README.zh-CN.md)
+        run: python scripts/check_docs.py
+      - name: CLI smoke (English + Chinese)
         run: |
           dydl --version
-          dydl --help > /dev/null
-          if dydl "不是链接"; then echo "应当失败却成功了"; exit 1; else test $? -eq 3; fi
+          dydl --lang en --help | grep -q "Douyin share-link"
+          dydl --lang zh --help | grep -q "抖音分享链接"
+          LANG=zh_CN.UTF-8 dydl "not a link" 2>&1 | grep -q "抖音链接"
+          if dydl "not a link"; then echo "expected failure"; exit 1; else test $? -eq 3; fi
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          pip install build
+          python -m build
+          ls -l dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*

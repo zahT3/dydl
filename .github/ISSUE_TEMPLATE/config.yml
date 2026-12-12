@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/zahT3/dydl/security/advisories/new
+    about: Do not open a public issue for vulnerabilities — report privately.
+  - name: Usage question
+    url: https://github.com/zahT3/dydl/blob/main/README.md
+    about: Install, flags, language and troubleshooting are documented in the READMEs.

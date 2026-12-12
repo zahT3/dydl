@@ -1,0 +1,78 @@
+name: Bug report
+description: Something fails, hangs, or saves an invalid file
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include the exact command and the full stderr. If the link is private, replace the
+        id with a public sample that reproduces the problem.
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: The exact command line, with private ids replaced
+      placeholder: dydl "https://v.douyin.com/xxxx/" -q 720
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Full stderr and the trailing stdout line
+      render: console
+    validations:
+      required: true
+  - type: input
+    id: exit-code
+    attributes:
+      label: Exit code
+      description: "`echo $?` right after the command"
+      placeholder: "1"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: dydl version
+      description: Output of `dydl -V`
+      placeholder: dydl 1.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux
+        - Windows (WSL)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: Output of `python3 -V`
+    validations:
+      required: true
+  - type: dropdown
+    id: ffprobe
+    attributes:
+      label: Is ffprobe installed?
+      description: "`which ffprobe` — without it, file validation is a size heuristic"
+      options:
+        - "yes"
+        - "no"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Did it work before? Does `--dry-run` show candidates? Does `--api xingzhige` help?
+    validations:
+      required: false

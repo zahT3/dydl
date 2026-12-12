@@ -4,13 +4,16 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dydl"
-version = "1.1.0"
-description = "抖音分享链接视频下载器：无水印原画、多源解析降级、ffprobe 校验"
+version = "1.2.0"
+description = "Douyin (抖音) share-link video downloader: watermark-free original MP4, multi-resolver fallback, ffprobe validation"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
 authors = [{ name = "zahT3" }]
-keywords = ["douyin", "tiktok", "downloader", "抖音", "视频下载", "无水印"]
+keywords = [
+    "douyin", "tiktok", "downloader", "video", "cli",
+    "抖音", "视频下载", "无水印", "去水印", "素材",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -20,9 +23,17 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Multimedia :: Video",
 ]
 dependencies = ["requests>=2.25"]
+
+[project.optional-dependencies]
+dev = ["build>=1.2", "ruff>=0.6"]
 
 [project.scripts]
 dydl = "dydl.cli:main"
@@ -31,9 +42,32 @@ dydl = "dydl.cli:main"
 Homepage = "https://github.com/zahT3/dydl"
 Repository = "https://github.com/zahT3/dydl"
 Issues = "https://github.com/zahT3/dydl/issues"
+Changelog = "https://github.com/zahT3/dydl/blob/main/CHANGELOG.md"
+Releases = "https://github.com/zahT3/dydl/releases"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dydl"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/", "tests/", "skill/", "README.md", "LICENSE", "CHANGELOG.md"]
+include = [
+    "src/",
+    "tests/",
+    "skill/",
+    "scripts/",
+    "docs/",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "CODE_OF_CONDUCT.md",
+    "LICENSE",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]
