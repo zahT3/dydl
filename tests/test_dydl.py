@@ -273,3 +273,52 @@ class TestI18n(unittest.TestCase):
         self.i18n.set_lang("en")
         self.assertIn("bugpk", self.i18n.t("parse_source", name="bugpk"))
         self.assertTrue(self.i18n.help_text("help_out"))
+
+
+SHARE_HTML = (
+    '<html><script>window._ROUTER_DATA = '
+    '{"loaderData":{"video_(id)/page":{"videoInfoRes":{"item_list":[{'
+    '"aweme_id":"7719750178051427953","desc":"一只虾逃出了中国美术史\\n#标签",'
+    '"author":{"nickname":"第零帧"},'
+    '"video":{"width":1888,"height":1072,"duration":45542,'
+    '"play_addr":{"uri":"v1e00fgi0000dch0rofog65mon7vibr0",'
+    '"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v1e00fgi0000dch0rofog65mon7vibr0"]},'
+    '"cover":{"url_list":["https://p3.douyinpic.com/cover.jpeg"]}},'
+    '"images":[],"music":{"title":"BGM","author":"ART","play_url":{"url_list":["https://sf6/music.mp3"]}},'
+    '"statistics":{"digg_count":111}}]}}}}}'
+    ';</script></html>'
+)
+
+
+class TestShareResolver(unittest.TestCase):
+    def test_parse_share_html(self):
+        from dydl.cli import parse_share_html
+        info = parse_share_html(SHARE_HTML)
+        self.assertEqual(info["item_id"], "7719750178051427953")
+        self.assertEqual(info["author"], "第零帧")
+        self.assertEqual(info["duration"], 45.542)
+        self.assertEqual(info["cover"], "https://p3.douyinpic.com/cover.jpeg")
+        self.assertEqual(info["music"]["title"], "BGM")
+        self.assertEqual(info["statistics"]["digg_count"], 111)
+        self.assertEqual(len(info["candidates"]), 3)
+
+    def test_share_candidates_shape(self):
+        from dydl.cli import parse_share_html
+        info = parse_share_html(SHARE_HTML)
+        c = info["candidates"][0]
+        self.assertEqual(c["quality"], "1080p")
+        self.assertEqual(c["height"], 1072)          # source height caps the label
+        self.assertEqual(c["source"], "share:1080p")
+        self.assertIn("ratio=1080p", c["url"])
+        self.assertEqual(c["referer"], "")           # play-API CDN rejects Referer
+        self.assertTrue(all(x["referer"] == "" for x in info["candidates"]))
+
+    def test_parse_share_html_requires_router_data(self):
+        from dydl.cli import parse_share_html
+        with self.assertRaises(ValueError):
+            parse_share_html("<html>captcha shell</html>")
+
+    def test_share_note_url_is_recognized(self):
+        raw, kind = find_target("https://www.iesdouyin.com/share/note/7717936093664909170/")
+        self.assertEqual(kind, "url")
+        self.assertIn("share/note/7717936093664909170", raw)

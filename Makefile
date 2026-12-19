@@ -36,7 +36,7 @@ clean:
 skill-install:
 	@lang="$(or $(SKILL_LANG),$(LANG))"; \
 	case "$$lang" in zh*) src=skill/SKILL.zh-CN.md;; *) src=skill/SKILL.md;; esac; \
-	for d in "$$HOME/.claude/skills" "$$HOME/.codex/skills" "$$HOME/.gemini/skills" "$$HOME/.cursor/skills"; do \
+	for d in "$$HOME/.claude/skills" "$$HOME/.codex/skills" "$$HOME/.gemini/skills" "$$HOME/.cursor/skills" "$$HOME/.agents/skills"; do \
 		mkdir -p "$$d/douyin-dl"; \
 		cp "$$src" "$$d/douyin-dl/SKILL.md"; \
 		echo "  ✓ $$d/douyin-dl/SKILL.md <- $$src"; \

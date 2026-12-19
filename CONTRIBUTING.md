@@ -7,7 +7,7 @@ Thanks for helping. This repository is small on purpose — keep changes focused
 ```bash
 git clone https://github.com/zahT3/dydl && cd dydl
 make dev          # .venv + editable install
-make test         # 30 offline unit tests
+make test         # 34 offline unit tests
 make lint         # syntax check
 ```
 

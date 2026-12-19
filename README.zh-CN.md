@@ -30,11 +30,14 @@ stdout **只**输出最终文件的绝对路径（`--json` 时是元数据 JSON�
 |---|---|
 | `yt-dlp <抖音链接>` | ❌ 报 `Fresh cookies (not necessarily logged in)`：Web 详情接口要 `a_bogus` 签名 |
 | Playwright / Selenium 打开视频页 | ❌ 撞滑块验证；SSR 的 `_ROUTER_DATA` 是空壳，客户端连详情请求都不发 |
-| 从 `iesdouyin` 分享页抓 `play_addr.uri` | ❌ 2026-08 起不再渲染（只剩壳页 + `captcha`/`slardar` 标记） |
-| **第三方解析源 + CDN 直链（本项目）** | ✅ 不登录、不签名、不装浏览器 |
+| 从 `iesdouyin` 分享页抓 `play_addr.uri` | ⚠️ 时好时坏：2026-08 只剩壳页 + 验证码，2026-12 又能渲染——现在作为**内置首选解析器**，免登录 |
+| 第三方解析源 API | ⚠️ 公益接口，`bugpk`、`xingzhige` 在 2026-12 同时挂掉——保留为兜底，健康时能拿到更高画质档 |
+| **内置分享页解析 + play API（本项目）** | ✅ 不登录、不签名、不装浏览器、不依赖第三方 |
 
-抖音 Web 端 API 有签名墙，但公开解析源仍能拿到 CDN 播放直链。`dydl` 拿到直链后带正确 `Referer`
-下载，再用 `ffprobe` 校验文件真的能播——避免把 200 状态的风控 HTML 页存成 `.mp4`。
+抖音 Web 端 API 有签名墙，但移动端分享页仍会渲染 SSR 的 `_ROUTER_DATA`，里面带
+`video.play_addr.uri`；把这个 id 丢给 App 旧版 play 接口就能换到签名 CDN 直链。`dydl` 优先走这条路，
+失败再降级到第三方解析源；下载带对应的 `Referer` 策略，最后用 `ffprobe` 校验文件真的能播——避免把
+200 状态的风控 HTML 页存成 `.mp4`。
 
 ## 安装
 
@@ -95,7 +98,7 @@ path="$(dydl "$LINK")" && open -R "$path"
 | `-o, --out DIR` | 输出目录，默认 `./downloads` |
 | `-n, --name NAME` | 自定义文件名（不含扩展名） |
 | `-q, --quality` | 画质上限：`best`（默认）/ `1080` / `720` / `540` |
-| `--api` | 限定解析源：`bugpk,xingzhige` |
+| `--api` | 限定解析源：`share,bugpk,xingzhige` |
 | `--json` | 元数据 JSON 打到 stdout |
 | `--dry-run` | 只解析，打印候选直链 |
 | `--cover` / `--music` | 额外下载封面 / 原声 MP3 |
@@ -118,15 +121,22 @@ path="$(dydl "$LINK")" && open -R "$path"
 
 ```
 分享文本 ──► 抠链接 ──► 跟随 302 拿 aweme_id
-         ──► 解析源：bugpk → xingzhige → JSON 递归兜底
+         ──► 内置分享页（SSR _ROUTER_DATA）→ play API → CDN
+         ──► 兜底：bugpk → xingzhige → JSON 递归兜底
          ──► 候选排序：画质标签 → 分辨率 → CDN br= 码率 → 体积
-         ──► 带 Referer 流式下载到 .part ──► ffprobe 校验 ──► 改名 ──► 写索引
+         ──► 按候选设 Referer 流式下载到 .part ──► ffprobe 校验 ──► 改名 ──► 写索引
 ```
 
 刻意的设计：
 
-- **解析源降级。** `bugpk` 挂了换 `xingzhige`；两家结构都变时，还有递归扫 JSON、抓所有
-  `douyinvod/*.mp4` 直链的兜底。
+- **内置优先，第三方兜底。** 先用移动端 UA 拉分享页，解析 SSR `_ROUTER_DATA` 里的
+  `play_addr.uri`，再经 `aweme.snssdk.com/aweme/v1/play/?video_id=…&ratio=…` 换签名 CDN 直链
+  （不登录、不签名、不依赖第三方）。页面是空壳时才依次试 `bugpk`、`xingzhige`，最后还有递归
+  扫 JSON 抓 `douyinvod/*.mp4` 的兜底。
+- **Referer 按流设置。** 第三方 CDN 必须带 `Referer: https://www.douyin.com/`；play API 的
+  CDN 带 Referer 反而 403。每个候选直链自带 referer 配置。
+- **ratio 是档位不是承诺。** play API 的 `ratio` 只是分档：720×720 的方形视频请求 `ratio=1080p`
+  会得到 576×576，而 `ratio=720p` 才是 720×720。`dydl` 会选刚好覆盖源高度的最小档。
 - **不信任单一字段。** 解析源的 `bit_rate` 经常塞的是 `size`（实测撞到过），所以按
   `画质标签 → 分辨率 → CDN 链接里的 br= 参数 → 体积` 综合排序；`original` 最高优先，
   `backup/fallback/ury` 档整体降权。
@@ -151,22 +161,28 @@ mkdir -p ~/.codex/skills/douyin-dl  && cp skill/SKILL.zh-CN.md ~/.codex/skills/d
 mkdir -p ~/.gemini/skills/douyin-dl && cp skill/SKILL.zh-CN.md ~/.gemini/skills/douyin-dl/SKILL.md
 # Cursor
 mkdir -p ~/.cursor/skills/douyin-dl && cp skill/SKILL.zh-CN.md ~/.cursor/skills/douyin-dl/SKILL.md
+# DeepSeek Harness (DSH) / 共享 agent 根目录
+mkdir -p ~/.agents/skills/douyin-dl && cp skill/SKILL.zh-CN.md ~/.agents/skills/douyin-dl/SKILL.md
 ```
 
-`make skill-install LANG=zh` 一条命令把这四个目录都装成中文版。
+`make skill-install LANG=zh` 一条命令把这五个目录都装成中文版。DSH 只扫 `~/.agents/skills`
+（不扫 `~/.claude/skills`），技能列表里没有它时先查这条链接。
 
 ## 已知边界
 
 - CDN 直链带签名时间戳，约 1–2 小时过期；下载失败时工具会自动重新解析。
 - 私密、好友可见、已删除作品拿不到播放直链，退出码 `1`。
 - 直播、直播回放不支持。
-- 解析源是公益接口，可能限频或失效；换时间段重试，或用 `--api` 换源。
+- 内置分享页路径最高 1080p；第三方解析源健康时能给出更高画质档，但它们是公益接口，可能限频或失效，
+  只能当彩蛋不能当依赖。
+- DSH 读的是 `~/.agents/skills`，不是 `~/.claude/skills`，两处都要装。
+- 解析源可能连续挂几天（2026-12-19 当天 `bugpk` 返回 500、`xingzhige` 返回 -404）；内置路径不受影响。
 - 直接抓抖音 Web 页面（yt-dlp / Playwright）已实测不可行，别走那条路。
 
 ## 开发
 
 ```bash
-make test        # 单元测试（30 个，纯逻辑，不联网）
+make test        # 单元测试（34 个，纯逻辑，不联网）
 make lint        # 语法检查
 make dev         # .venv + 可编辑安装
 make install     # uv tool install --force .

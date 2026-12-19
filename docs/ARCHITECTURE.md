@@ -38,6 +38,26 @@ the network entirely.
 
 ## Stage 3 — resolver chain
 
+`resolve_any()` tries the **built-in share-page resolver** first, then the third-party
+`PARSERS` chain.
+
+Built-in path (no third party, no login):
+
+1. `GET https://www.iesdouyin.com/share/video/<id>/` (fallback `/share/note/<id>/`) with the
+   mobile UA;
+2. regex `_ROUTER_DATA\s*=\s*(\{.*?\})` and `JSONDecoder.raw_decode`; find the page object
+   that carries `videoInfoRes.item_list[0]`;
+3. read `video.play_addr.uri`, `video.width/height`, `video.duration` (ms), `author.nickname`,
+   `video.cover.url_list[0]`, `music`, `statistics`, `images`;
+4. build candidates as
+   `https://aweme.snssdk.com/aweme/v1/play/?video_id=<uri>&ratio=<bucket>&line=0` for
+   `1080p / 720p / 540p`, with `referer=""` and an explicit rank.
+
+Bucket order: pick the smallest bucket whose cap still covers the source height; the remaining
+buckets follow as fallbacks. This matters because the API's `ratio` is a bucket, not a promise:
+a 720x720 upload returns 576x576 at `ratio=1080p`, but 720x720 at `ratio=720p`. The play API
+caps at 1080p; third-party resolvers are the only path to original higher gears when healthy.
+
 `PARSERS` is an ordered list of `(name, url_template, parse_fn)`. Each `parse_fn` receives raw
 JSON and returns the normalised shape:
 
@@ -76,9 +96,11 @@ Rules:
 
 ## Stage 5 — download
 
-`download()` streams to `<name>.mp4.part` with `Referer: https://www.douyin.com/`, a mobile UA and
-a progress line on stderr. The `Referer` is required by the CDN; without it the response is 403.
-Bytes are written incrementally so a 500 MB file never sits in memory.
+`download()` streams to `<name>.mp4.part` with a mobile UA and a progress line on stderr. The
+`Referer` header is per candidate: third-party CDN links require
+`Referer: https://www.douyin.com/`, while the play-API CDN returns 403 if one is sent. A stream
+is retried once before dropping to a lower quality. Bytes are written incrementally so a 500 MB
+file never sits in memory.
 
 ## Stage 6 — validate and fall back
 
@@ -109,7 +131,7 @@ if it is missing or corrupt, the tool still works.
 
 | Symptom | Cause | Handling |
 |---|---|---|
-| exit 1, resolver errors | both public resolvers down or rate-limited | retry later, or `--api` to pick one |
+| exit 1, resolver errors | share page is a shell AND both public resolvers are down | retry later; check `/share/video/` vs `/share/note/`; `--api` to pin a source |
 | exit 1, no candidates but images | image post | images downloaded into a folder |
 | exit 2, all candidates rejected | work deleted/private, or CDN blocked | report; do not loop forever |
 | HTTP 424/403 on one candidate | expired signature / edge block | next candidate, then re-resolve |

@@ -225,8 +225,8 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh": "画质上限: best|1080|720|540（默认 best）",
     },
     "help_api": {
-        "en": "Use only the given parsing sources, comma-separated: bugpk,xingzhige",
-        "zh": "只用指定解析源，逗号分隔: bugpk,xingzhige",
+        "en": "Use only the given parsing sources, comma-separated: share,bugpk,xingzhige",
+        "zh": "只用指定解析源，逗号分隔: share,bugpk,xingzhige",
     },
     "help_json": {
         "en": "Print metadata JSON to stdout",

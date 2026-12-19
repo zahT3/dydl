@@ -32,12 +32,16 @@ stdout carries **only** the final absolute path (or `--json` metadata); progress
 |---|---|
 | `yt-dlp <douyin-url>` | ❌ `ERROR: Fresh cookies (not necessarily logged in)` — the web detail API wants an `a_bogus` signature |
 | Playwright / Selenium on the video page | ❌ Slider captcha; the SSR `_ROUTER_DATA` is an empty shell and the client never fires the detail request |
-| Scraping `play_addr.uri` from the `iesdouyin` share page | ❌ Stopped rendering in 2026-08 (shell page + `captcha`/`slardar` markers only) |
-| **Third-party resolver + direct CDN link (this project)** | ✅ No login, no signature, no browser |
+| Scraping `play_addr.uri` from the `iesdouyin` share page | ⚠️ Works in waves: shell page + captcha in 2026-08, rendering again in 2026-12 — used as the **built-in primary resolver**, no login required |
+| Third-party resolver APIs | ⚠️ Free community endpoints; `bugpk` and `xingzhige` both went down in 2026-12 — kept as fallbacks that can expose higher gears |
+| **Built-in share-page resolver + play API (this project)** | ✅ No login, no signature, no browser, no third-party dependency |
 
-Douyin's web APIs are behind a signature wall, but public resolvers still expose CDN play
-URLs. `dydl` fetches one, downloads with the right `Referer`, and validates the file with
-`ffprobe` so you never end up with a 200-OK HTML error page saved as `.mp4`.
+Douyin's web APIs are behind a signature wall, but the mobile share page still renders its
+SSR `_ROUTER_DATA` blob with a `video.play_addr.uri`, and that id can be exchanged at the
+legacy App play endpoint for a signed CDN link. `dydl` resolves through that path first,
+falls back to third-party resolvers, downloads with the right `Referer` policy, and
+validates the file with `ffprobe` so you never end up with a 200-OK HTML error page saved
+as `.mp4`.
 
 ## Install
 
@@ -99,7 +103,7 @@ path="$(dydl "$LINK")" && open -R "$path"
 | `-o, --out DIR` | Output directory (default `./downloads`) |
 | `-n, --name NAME` | Custom filename without extension |
 | `-q, --quality` | Quality cap: `best` (default), `1080`, `720`, `540` |
-| `--api` | Restrict resolvers: `bugpk,xingzhige` |
+| `--api` | Restrict resolvers: `share,bugpk,xingzhige` |
 | `--json` | Print metadata JSON to stdout |
 | `--dry-run` | Resolve only, print candidate streams |
 | `--cover` / `--music` | Also download cover image / original audio (MP3) |
@@ -123,15 +127,24 @@ gives Chinese, everything else English). Force it with `--lang en` / `--lang zh`
 
 ```
 share text ──► extract URL ──► follow 302 for aweme_id
-           ──► resolvers: bugpk → xingzhige → recursive JSON fallback
+           ──► built-in share page (SSR _ROUTER_DATA) → play API → CDN
+           ──► fallbacks: bugpk → xingzhige → recursive JSON harvest
            ──► rank streams: quality label → resolution → CDN br= bitrate → size
-           ──► stream to .part with Referer ──► ffprobe validate ──► rename ──► index
+           ──► stream to .part ──► ffprobe validate ──► rename ──► index
 ```
 
 Deliberate design choices:
 
-- **Resolver fallback.** If `bugpk` fails, `xingzhige` is tried; if both change shape, a
-  generic recursive walker harvests every `douyinvod/*.mp4` URL from any JSON response.
+- **Built-in first, resolvers second.** The share page is fetched with a mobile UA, its SSR
+  `_ROUTER_DATA` is parsed, and the `play_addr.uri` is exchanged at
+  `aweme.snssdk.com/aweme/v1/play/?video_id=…&ratio=…` for a signed CDN link (no login, no
+  signature, no third party). If the page is a shell, `bugpk` then `xingzhige` are tried, and
+  a recursive walker harvests any `douyinvod/*.mp4` URL as a last resort.
+- **Referer policy per stream.** Third-party CDN links require `Referer: https://www.douyin.com/`;
+  the play-API CDN rejects it and returns 403. Each candidate carries its own referer setting.
+- **Bucket selection matters.** The play API's `ratio` is a bucket, not a promise: a 720×720
+  square upload returns 576×576 at `ratio=1080p` but 720×720 at `ratio=720p`. `dydl` picks the
+  smallest bucket that still covers the source height.
 - **No single-field trust.** Resolver `bit_rate` is frequently `size` in disguise (observed
   in production), so streams are ranked by quality label → resolution → the CDN's own `br=`
   parameter → size. `original` wins; `backup/fallback/ury` streams are de-prioritised.
@@ -160,9 +173,13 @@ mkdir -p ~/.codex/skills/douyin-dl  && cp skill/SKILL.md ~/.codex/skills/douyin-
 mkdir -p ~/.gemini/skills/douyin-dl && cp skill/SKILL.md ~/.gemini/skills/douyin-dl/
 # Cursor
 mkdir -p ~/.cursor/skills/douyin-dl && cp skill/SKILL.md ~/.cursor/skills/douyin-dl/
+# DeepSeek Harness (DSH) / shared agent root
+mkdir -p ~/.agents/skills/douyin-dl && cp skill/SKILL.md ~/.agents/skills/douyin-dl/
 ```
 
-`make skill-install LANG=zh` does the same for all four directories with the Chinese skill.
+`make skill-install LANG=zh` does the same for all five directories with the Chinese skill.
+DSH only scans `~/.agents/skills` (not `~/.claude/skills`); if the skill does not appear in
+`available_skills`, that link is missing.
 
 ## Limitations
 
@@ -170,14 +187,18 @@ mkdir -p ~/.cursor/skills/douyin-dl && cp skill/SKILL.md ~/.cursor/skills/douyin
   download fails.
 - Private, friends-only or deleted works expose no play URL — exit code `1`.
 - Live streams and replays are not supported.
-- Resolvers are free community endpoints; they can rate-limit or break. Retry later or switch
-  with `--api`.
+- The built-in share-page path caps quality at 1080p. Third-party resolvers can expose
+  higher gears when they are healthy; they are free community endpoints and may rate-limit
+  or break, so treat them as a bonus rather than a dependency.
+- DSH reads skills from `~/.agents/skills`, not `~/.claude/skills` — install there too.
+- Resolvers can be down for days (both `bugpk` and `xingzhige` returned 500/-404 on
+  2026-12-19); the built-in path keeps working without them.
 - Scraping the Douyin web app directly (yt-dlp / Playwright) is known not to work; don't.
 
 ## Development
 
 ```bash
-make test        # unit tests (30, pure logic, offline)
+make test        # unit tests (34, pure logic, offline)
 make lint        # syntax check
 make dev         # .venv + editable install
 make install     # uv tool install --force .

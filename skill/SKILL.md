@@ -1,7 +1,7 @@
 ---
 name: douyin-dl
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   requires:
     bins: ["dydl"]
 description: >-
@@ -88,27 +88,34 @@ done
 
 ```
 share text → extract URL → follow 302 for aweme_id
-           → resolvers bugpk → xingzhige → (fallback: recursive scan for douyinvod/*.mp4)
+           → built-in share page (SSR _ROUTER_DATA) → play API → CDN
+           → fallbacks: bugpk → xingzhige → recursive scan for douyinvod/*.mp4
            → rank: quality label → resolution → CDN br= bitrate → size
-           → stream with Referer to .part → ffprobe validate → rename → index
+           → stream to .part → ffprobe validate → rename → index
 ```
 
 Constraints that matter if you touch the code:
 
+- Built-in resolver: mobile share page `/share/video/<id>/` (or `/share/note/<id>/`) renders SSR
+  `_ROUTER_DATA` → `video.play_addr.uri` → `aweme.snssdk.com/aweme/v1/play/?video_id=…&ratio=…`.
+  No login, no signature, no third party. Try `share` first; `bugpk`/`xingzhige` are fallbacks.
+- `Referer` is per stream: third-party CDN links require `https://www.douyin.com/`; the play-API
+  CDN returns 403 if a Referer is sent. Every candidate carries its own `referer` value.
+- The play API's `ratio` is a bucket, not a promise: a 720x720 upload yields 576x576 at
+  `ratio=1080p` but 720x720 at `ratio=720p`. Pick the smallest bucket covering the source height.
 - Resolver `bit_rate` is sometimes the file **size** in bytes (observed); rank with the `quality`
   label plus the CDN `br=` parameter (kbps). `original` wins; `backup/fallback/ury` lose 5000.
 - CDN play URLs are signed and expire in **1–2 hours**. A failed download must re-resolve, not
   just report an error.
 - HTTP 200 does not mean a valid file (captcha pages are 200). `ffprobe` must show a video stream
   with duration > 0.
-- Downloads need `Referer: https://www.douyin.com/` and a mobile UA, otherwise the CDN returns 403.
 - Filenames are `author_title_aweme_id.mp4`, sanitised, capped at 120 chars.
 
 ## When it fails
 
 | Symptom | Cause | Action |
 |---|---|---|
-| exit 1, `resolve failure: bugpk…; xingzhige…` | both free resolvers down / rate-limited | retry later; `--api xingzhige` to switch |
+| exit 1, `resolve failure: share…; bugpk…; xingzhige…` | share page is a shell AND both free resolvers are down | retry later; try `--api share`; share page flaps between shell and data |
 | exit 2, every candidate rejected | work deleted, private, or app-only | tell the user it is unavailable; stop retrying |
 | `424` / `403` on one candidate | expired signature / edge block | handled: next candidate, then re-resolve |
 | 0-byte or HTML file | captcha page with status 200 | handled by validation; re-run if all fail |
@@ -117,6 +124,8 @@ Constraints that matter if you touch the code:
 ## Boundaries
 
 - Private / friends-only / deleted works expose no play URL: exit code `1`. Not a bug.
+- The built-in path caps at 1080p; third-party resolvers can expose higher gears when healthy.
+- DSH reads skills from `~/.agents/skills`, not `~/.claude/skills` — install there too.
 - Live streams and replays are out of scope.
 - Scraping the Douyin web page (yt-dlp, Playwright) is verified not to work on these machines:
   slider captcha plus an empty `_ROUTER_DATA` shell. Do not spend time on that path.
@@ -128,4 +137,6 @@ Constraints that matter if you touch the code:
 2026-12-11  v.douyin.com/qZtfMugyXRQ  → 1620×1080 30fps h264 14.03s 1.78MB ✅
 2026-12-11  v.douyin.com/aAQgycBvBp0  → main stream 424, auto-fallback 576p 94.02s 4.97MB ✅
 2026-12-11  --list / --dry-run / -q 720,540 / bad input exit 3 ✅
+2026-12-19  third-party resolvers down (bugpk 500 / xingzhige -404); built-in share path
+            downloaded all 4 links: 1888x1072 / 1888x1072 / 720x720 / 1920x1080 ✅
 ```

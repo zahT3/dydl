@@ -42,7 +42,7 @@ except ImportError:
 try:
     from . import __version__ as VERSION
 except ImportError:  # when this file is executed directly as a script
-    VERSION = "1.2.0"
+    VERSION = "1.3.0"
 
 UA_MOBILE = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
@@ -63,7 +63,7 @@ MEDIA_RE = re.compile(
 URL_RES = [
     re.compile(r"https?://v\.douyin\.com/[A-Za-z0-9_\-]+/?[^\s\"'<>，。]*"),
     re.compile(r"https?://(?:www\.)?douyin\.com/video/\d+[^\s\"'<>，。]*"),
-    re.compile(r"https?://(?:www\.)?iesdouyin\.com/share/video/\d+[^\s\"'<>，。]*"),
+    re.compile(r"https?://(?:www\.)?iesdouyin\.com/share/(?:video|note)/\d+[^\s\"'<>，。]*"),
     re.compile(r"https?://(?:www\.)?douyin\.com/note/\d+[^\s\"'<>，。]*"),
 ]
 ID_RE = re.compile(r"(?<!\d)(7\d{18})(?!\d)")
@@ -152,17 +152,22 @@ def resolve_to_id(sess: requests.Session, target: str, kind: str) -> tuple[str, 
     if m:
         return m.group(1), target
 
-    # short link: follow 302 redirects
-    for ua in (UA_MOBILE, UA_DESKTOP):
-        try:
-            r = sess.get(target, headers={"User-Agent": ua}, allow_redirects=True, timeout=20)
-            final = r.url
-            m = re.search(r"/(?:video|note)/(\d+)", final)
-            if m:
-                return m.group(1), final
-        except requests.RequestException:
-            continue
-    return "", target
+    # short link: follow 302 redirects (retry: the redirect host is flaky)
+    last = ""
+    for attempt in range(3):
+        for ua in (UA_MOBILE, UA_DESKTOP):
+            try:
+                r = sess.get(target, headers={"User-Agent": ua}, allow_redirects=True, timeout=20)
+                final = r.url
+                last = final
+                m = re.search(r"/(?:video|note)/(\d+)", final)
+                if m:
+                    return m.group(1), final
+            except requests.RequestException:
+                continue
+        if attempt < 2:
+            time.sleep(1.2)
+    return "", last or target
 
 
 # ── parsing sources (multi-source automatic fallback) ─────────────────────
@@ -326,6 +331,115 @@ def parse_generic(data: dict, source: str) -> dict:
             "statistics": {}, "raw": data}
 
 
+# ── built-in resolver: mobile share page + play API ──────────────────────
+# No third-party dependency. The mobile share page still renders its SSR
+# `_ROUTER_DATA` blob, which exposes `video.play_addr.uri`; that id can be
+# exchanged at the legacy App play endpoint for a signed CDN link.
+# The play endpoint caps quality at 1080p; third-party resolvers are kept as
+# fallbacks because they can expose higher gears when they are healthy.
+SHARE_PAGE_TMPLS = (
+    "https://www.iesdouyin.com/share/video/{item_id}/",
+    "https://www.iesdouyin.com/share/note/{item_id}/",
+)
+PLAY_API = "https://aweme.snssdk.com/aweme/v1/play/?video_id={uri}&ratio={ratio}&line=0"
+PLAY_RATIOS = (("1080p", "1080p", 1080), ("720p", "720p", 720), ("540p", "540p", 540))
+SHARE_ROUTER_RE = re.compile(r"_ROUTER_DATA\s*=\s*(\{.*?\})\s*;?\s*</script>", re.S)
+
+
+def parse_share_html(html: str) -> dict:
+    """Parse the SSR `_ROUTER_DATA` blob of an iesdouyin share page."""
+    m = SHARE_ROUTER_RE.search(html or "")
+    if not m:
+        raise ValueError("no _ROUTER_DATA")
+    obj, _ = json.JSONDecoder().raw_decode(m.group(1))
+    pages = [v for v in (obj.get("loaderData") or {}).values()
+             if isinstance(v, dict) and "videoInfoRes" in v]
+    items = []
+    for p in pages:
+        items += (p.get("videoInfoRes") or {}).get("item_list") or []
+    if not items:
+        raise ValueError("no item_list")
+
+    it = items[0]
+    v = it.get("video") or {}
+    uri = ((v.get("play_addr") or {}).get("uri")) or ""
+    images = it.get("images") or []
+    w, h = int(v.get("width") or 0), int(v.get("height") or 0)
+    try:
+        dur = float(v.get("duration") or it.get("duration") or 0) / 1000.0
+    except (TypeError, ValueError):
+        dur = 0.0
+
+    music = it.get("music") or {}
+    music_url = ""
+    pu = music.get("play_url")
+    if isinstance(pu, dict) and pu.get("url_list"):
+        music_url = pu["url_list"][0]
+    cover = ""
+    for c in (v.get("cover") or {}, it.get("cover") or {}):
+        if isinstance(c, dict) and c.get("url_list"):
+            cover = c["url_list"][0]
+            break
+
+    cands = []
+    if uri:
+        # Pick the smallest bucket that still covers the source height: asking
+        # for a bucket above the source can return a SMALLER transcode (a 720p
+        # square upload yields 576x576 at ratio=1080p but 720x720 at ratio=720p).
+        caps = [cap for _, _, cap in PLAY_RATIOS]
+        try:
+            primary = min(cap for cap in caps if cap >= h) if h else max(caps)
+        except ValueError:
+            primary = max(caps)
+        ordered = [r for r in PLAY_RATIOS if r[2] == primary]
+        ordered += [r for r in PLAY_RATIOS if r[2] != primary and r[2] > primary]
+        ordered += [r for r in PLAY_RATIOS if r[2] < primary]
+        for idx, (ratio, label, cap) in enumerate(ordered):
+            height = min(cap, h) if h else cap
+            c = cand(PLAY_API.format(uri=uri, ratio=ratio), label, height, 0, 0, 0, "",
+                     f"share:{ratio}")
+            c["referer"] = ""   # the play-API CDN rejects a Referer header
+            c["rank"] = 2000 - idx * 10   # enforce bucket order; below an API "original" (4000)
+            cands.append(c)
+
+    return {
+        "item_id": str(it.get("aweme_id") or ""),
+        "author": (it.get("author") or {}).get("nickname", ""),
+        "title": it.get("desc", ""),
+        "desc": it.get("desc", ""),
+        "duration": dur,
+        "cover": cover,
+        "music": {"title": music.get("title", ""), "author": music.get("author", ""),
+                  "url": music_url},
+        "type": "image" if (images and not uri) else "video",
+        "images": images,
+        "candidates": cands,
+        "statistics": it.get("statistics") or {},
+        "raw": it,
+    }
+
+
+def resolve_share(sess: requests.Session, item_id: str, verbose: bool) -> dict:
+    """Resolve via the mobile share page; raises RuntimeError with all errors."""
+    errors = []
+    for tpl in SHARE_PAGE_TMPLS:
+        url = tpl.format(item_id=item_id)
+        if verbose:
+            log(t("parse_source", name=f"share {url}"), C.DIM)
+        try:
+            r = sess.get(url, headers={"User-Agent": UA_MOBILE}, timeout=25)
+            r.raise_for_status()
+            info = parse_share_html(r.text)
+            if info.get("candidates") or info.get("images"):
+                info["source"] = "share"
+                info["item_id"] = info.get("item_id") or item_id
+                return info
+            errors.append(f"share: empty ({url})")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"share: {type(e).__name__} {str(e)[:80]}")
+    raise RuntimeError(t("list_sep").join(errors) or "share: no data")
+
+
 PARSERS = [
     ("bugpk", "https://api.bugpk.com/api/douyin?url={q}", parse_bugpk),
     ("xingzhige", "https://api.xingzhige.com/API/douyin/?url={q}", parse_xingzhige),
@@ -368,6 +482,22 @@ def api_parse(sess: requests.Session, share_url: str, only: list[str] | None, ve
     raise RuntimeError(t("list_sep").join(errors) or t("no_parsers"))
 
 
+def resolve_any(sess: requests.Session, item_id: str, share_url: str,
+                only: list[str] | None, verbose: bool) -> dict:
+    """Resolver chain: built-in share page first, then the third-party APIs."""
+    errors = []
+    if item_id and (only is None or "share" in only):
+        try:
+            return resolve_share(sess, item_id, verbose)
+        except Exception as e:  # noqa: BLE001
+            errors.append(str(e))
+    try:
+        return api_parse(sess, share_url, only, verbose)
+    except Exception as e:  # noqa: BLE001
+        errors.append(str(e))
+    raise RuntimeError(t("list_sep").join(errors) or t("no_parsers"))
+
+
 # ── stream selection / download ──────────────────────────────────────────
 def rank(cands: list[dict], prefer: str) -> list[dict]:
     seen, uniq = set(), []
@@ -397,10 +527,17 @@ def rank(cands: list[dict], prefer: str) -> list[dict]:
     return ok
 
 
-def download(sess: requests.Session, url: str, dest: Path, verbose: bool) -> int:
-    """Stream to a .part file, then rename; return the byte count."""
+def download(sess: requests.Session, url: str, dest: Path, verbose: bool,
+             referer: str | None = REFERER) -> int:
+    """Stream to a .part file, then rename; return the byte count.
+
+    `referer`: value for the Referer header; pass "" or None to omit it (the
+    play-API CDN rejects a Referer, while third-party CDN links require it).
+    """
     tmp = dest.with_suffix(dest.suffix + ".part")
-    headers = {"User-Agent": UA_MOBILE, "Referer": REFERER, "Accept": "*/*"}
+    headers = {"User-Agent": UA_MOBILE, "Accept": "*/*"}
+    if referer:
+        headers["Referer"] = referer
     with sess.get(url, headers=headers, stream=True, timeout=(15, 120), allow_redirects=True) as r:
         r.raise_for_status()
         total = int(r.headers.get("content-length") or 0)
@@ -564,7 +701,7 @@ def main() -> int:
 
     only = [x.strip() for x in args.api.split(",")] if args.api else None
     try:
-        info = api_parse(sess, share_url, only, args.verbose)
+        info = resolve_any(sess, item_id, share_url, only, args.verbose)
     except Exception as e:  # noqa: BLE001
         die(t("parse_failed", err=e), 1)
 
@@ -635,29 +772,33 @@ def main() -> int:
         if attempt > 0:
             log(t("retry_reparse"), C.Y)
             try:
-                info2 = api_parse(sess, share_url, only, False)
+                info2 = resolve_any(sess, item_id, share_url, only, False)
                 info.update({k: v for k, v in info2.items() if k != "raw"})
                 pool = rank(info["candidates"], args.quality)
             except Exception as e:  # noqa: BLE001
                 last_err = str(e)
         for c in pool:
             dest = out_dir / f"{name}.mp4"
-            try:
-                log(t("downloading", height=c["height"] or "?", source=c["source"],
-                      size=human_size(c["size"]) if c["size"] else "").rstrip(), C.CY)
-                n = download(sess, c["url"], dest, args.verbose)
-                ok, meta = ffprobe_ok(dest)
-                if not ok:
-                    last_err = t("verify_failed", size=human_size(n))
-                    dest.unlink(missing_ok=True)
-                    log(t("try_next_candidate", err=last_err), C.Y)
-                    continue
-                final = dest
+            # Retry the SAME stream once before dropping to a lower quality.
+            for _cand_try in range(2):
+                try:
+                    log(t("downloading", height=c["height"] or "?", source=c["source"],
+                          size=human_size(c["size"]) if c["size"] else "").rstrip(), C.CY)
+                    n = download(sess, c["url"], dest, args.verbose, c.get("referer", REFERER))
+                    ok, meta = ffprobe_ok(dest)
+                    if not ok:
+                        last_err = t("verify_failed", size=human_size(n))
+                        dest.unlink(missing_ok=True)
+                        log(t("try_next_candidate", err=last_err), C.Y)
+                        break
+                    final = dest
+                    break
+                except Exception as e:  # noqa: BLE001
+                    last_err = f"{type(e).__name__}: {str(e)[:120]}"
+                    log(t("candidate_error", err=last_err), C.Y)
+                    (out_dir / f"{name}.mp4.part").unlink(missing_ok=True)
+            if final:
                 break
-            except Exception as e:  # noqa: BLE001
-                last_err = f"{type(e).__name__}: {str(e)[:120]}"
-                log(t("candidate_error", err=last_err), C.Y)
-                (out_dir / f"{name}.mp4.part").unlink(missing_ok=True)
         if final:
             break
         time.sleep(1.5)

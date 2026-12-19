@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-19
+
+### Added
+- Built-in resolver: mobile share page (SSR `_ROUTER_DATA`) + legacy play API. No third-party
+  dependency, no login, no signature. Tries `/share/video/<id>/` then `/share/note/<id>/`.
+- Per-candidate `Referer` policy: the play-API CDN returns 403 with a Referer, third-party CDN
+  links require one.
+- Bucket-aware stream selection: pick the smallest `ratio` that covers the source height
+  (a 720x720 upload returns 576x576 at `ratio=1080p` but 720x720 at `ratio=720p`).
+- Retry the same stream once before dropping to a lower quality; retry short-link resolution.
+- `share/note` URLs are now recognized by the extractor.
+
+### Changed
+- Resolver chain order: built-in share page → `bugpk` → `xingzhige` → recursive JSON harvest.
+- `--api` accepts `share` alongside `bugpk,xingzhige`.
+- Docs: DSH reads skills from `~/.agents/skills`, not `~/.claude/skills` — installation
+  instructions updated.
+
+### Fixed
+- Third-party resolvers `bugpk` (500) and `xingzhige` (-404) went down on 2026-12-19; downloads
+  no longer depend on them.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
